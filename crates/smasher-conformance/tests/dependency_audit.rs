@@ -1,5 +1,5 @@
 // ABOUTME: Lockfile audit test guarding against known-unsound dependency versions.
-// ABOUTME: Fails if `rand`, `h2` or `quinn-proto` resolves to an advisory-affected version.
+// ABOUTME: Fails if `rand`, `h2`, `quinn-proto` or `quinn-udp` resolves to an advisory-affected version.
 
 use std::path::{Path, PathBuf};
 
@@ -102,6 +102,25 @@ fn vulnerable_quinn_proto_versions(packages: &[(String, String)]) -> Vec<String>
         .filter(|(name, _)| name == "quinn-proto")
         .map(|(_, version)| version)
         .filter(|version| is_vulnerable_quinn_proto(version))
+        .cloned()
+        .collect()
+}
+
+/// Vulnerable ranges from RUSTSEC-2026-0538: on targets that read one datagram per
+/// `recvmsg` call, a stale `MSG_TRUNC` flag after a truncated datagram keeps the
+/// receive loop busy even once `recvmsg` returns `EAGAIN` instead of `WouldBlock`.
+/// Fixed in 0.5.16 and 0.6.3.
+fn is_vulnerable_quinn_udp(version: &str) -> bool {
+    version_lt(version, "0.5.16") || (version_gte(version, "0.6.0") && version_lt(version, "0.6.3"))
+}
+
+/// Locked `quinn-udp` versions that fall inside an advisory's vulnerable ranges.
+fn vulnerable_quinn_udp_versions(packages: &[(String, String)]) -> Vec<String> {
+    packages
+        .iter()
+        .filter(|(name, _)| name == "quinn-udp")
+        .map(|(_, version)| version)
+        .filter(|version| is_vulnerable_quinn_udp(version))
         .cloned()
         .collect()
 }
@@ -397,4 +416,92 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         "parser must still parse unrelated packages"
     );
     assert!(vulnerable_quinn_proto_versions(&packages).is_empty());
+}
+
+#[test]
+fn no_locked_quinn_udp_version_is_affected_by_rustsec_2026_0538() {
+    let lockfile_path = workspace_root().join("Cargo.lock");
+    let lockfile = std::fs::read_to_string(&lockfile_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", lockfile_path.display()));
+
+    let packages = locked_packages(&lockfile);
+    assert!(
+        !packages.is_empty(),
+        "no packages parsed from {}; lockfile format changed?",
+        lockfile_path.display()
+    );
+
+    let vulnerable = vulnerable_quinn_udp_versions(&packages);
+    assert!(
+        vulnerable.is_empty(),
+        "RUSTSEC-2026-0538: `quinn-udp` resolves to vulnerable version(s) {vulnerable:?}; \
+         upgrade to >=0.5.16, <0.6.0, or >=0.6.3."
+    );
+}
+
+#[test]
+fn is_vulnerable_quinn_udp_covers_advisory_boundaries() {
+    for version in ["0.5.0", "0.5.14", "0.5.15", "0.6.0", "0.6.2"] {
+        assert!(
+            is_vulnerable_quinn_udp(version),
+            "quinn-udp {version} is affected by RUSTSEC-2026-0538 and must be flagged"
+        );
+    }
+
+    for version in ["0.5.16", "0.5.17", "0.6.3", "0.6.4", "0.7.0"] {
+        assert!(
+            !is_vulnerable_quinn_udp(version),
+            "quinn-udp {version} is not affected by RUSTSEC-2026-0538 but was flagged"
+        );
+    }
+}
+
+#[test]
+fn lockfile_audit_flags_vulnerable_quinn_udp_in_synthetic_lockfile() {
+    let lockfile = r#"
+version = 4
+
+[[package]]
+name = "quinn-udp"
+version = "0.5.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "quinn-udp"
+version = "0.5.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "quinn"
+version = "0.11.9"
+dependencies = [
+ "quinn-udp",
+]
+"#;
+
+    let packages = locked_packages(lockfile);
+    assert!(packages.contains(&("quinn-udp".to_string(), "0.5.14".to_string())));
+    assert_eq!(
+        vulnerable_quinn_udp_versions(&packages),
+        vec!["0.5.14".to_string()]
+    );
+}
+
+#[test]
+fn lockfile_audit_accepts_synthetic_lockfile_without_quinn_udp() {
+    let lockfile = r#"
+version = 4
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+
+    let packages = locked_packages(lockfile);
+    assert!(
+        !packages.is_empty(),
+        "parser must still parse unrelated packages"
+    );
+    assert!(vulnerable_quinn_udp_versions(&packages).is_empty());
 }
