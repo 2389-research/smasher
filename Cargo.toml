@@ -28,6 +28,8 @@ async-trait = "0.1"
 #   empty DATA frames).
 # - quinn-proto >=0.11.18 (via reqwest's QUIC support): RUSTSEC-2026-0340 (panics
 #   clamping ACK delays when ACK_FREQUENCY transmission is enabled).
+# - quinn-udp >=0.5.16, <0.6.0 (via reqwest's QUIC support): RUSTSEC-2026-0538
+#   (receive loop can spin after a truncated datagram).
 reqwest = { version = "0.12", features = ["stream", "rustls-tls", "json"], default-features = false }
 bytes = "1"
 
